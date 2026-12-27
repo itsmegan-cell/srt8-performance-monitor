@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="description" content="GPS performance monitor"><title>SRT8 GPS Performance Monitor</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{background:#000;color:#fff;font-family:"Arial Narrow",-apple-system,Arial,sans-serif;font-variant-numeric:tabular-nums}
+#app{width:min(100vw,600px);height:min(100dvh,600px);margin:auto;padding:max(10px,env(safe-area-inset-top)) 16px max(10px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:8px;overflow:hidden}
+header,.row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+header{border-bottom:3px solid #ff1f2d;padding-bottom:6px;font-size:15px}
+header b{font-style:italic;font-size:22px}header b i,.red{color:#ff1f2d}
+.view{flex:1;min-height:0;display:none;flex-direction:column;justify-content:space-between;gap:8px}
+.view.on{display:flex}
+#speed{font-size:min(36vw,200px);font-weight:900;font-style:italic;line-height:.95;text-align:center}
+.sub{text-align:center;font-size:26px;color:#ff5560;font-weight:700}
+.grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
+.m{border-left:4px solid #ff1f2d;padding-left:8px;font-size:14px;color:#bbb}
+.m strong{display:block;font-size:min(8.5vw,36px);color:#fff}.m small{display:block}
+button{font:inherit;font-weight:800;font-size:17px;min-height:50px;flex:1;background:#000;color:#fff;border:2px solid #777;border-radius:6px;padding:4px}
+button.hot{background:#c80d1a;border-color:#ff1f2d}
+button:focus{outline:4px solid #fff;outline-offset:-6px}
+button:disabled{opacity:.35}
+#msg{font-size:17px;text-align:center;min-height:42px}
+#list{flex:1;overflow:auto;font-size:17px}#list div{padding:6px 0;border-bottom:1px solid #444}
+.running #nav,.running .grid,.running #driveBtns button:not(#stop){display:none}
+</style></head><body>
+<div id="app">
+<header><b>SRT<i>8</i> 6.4</b><span id="gps">GPS off</span><span id="acc">± -- m</span></header>
+<section class="view on" id="drive">
+ <div><div id="speed">--</div><div class="sub"><span id="unit">MPH</span> &nbsp; <span id="alt">-- km/h</span></div></div>
+ <div class="row"><span>Dist <b id="dist">0.00 mi</b></span><span>≈G <b id="g">--</b></span><span>Run <b id="clock" class="red">--</b></span></div>
+ <div id="msg" aria-live="polite">Press Start GPS. Use on a closed course only.</div>
+ <div class="row" id="driveBtns"><button id="gpsBtn" class="hot">Start GPS</button><button id="arm" disabled>Arm</button><button id="stop" disabled>Stop</button></div>
+</section>
+<section class="view" id="times">
+ <div class="grid" id="cards"></div>
+ <p class="sub" style="font-size:15px">≈ GPS estimates, latest run. Best shown below each.</p>
+</section>
+<section class="view" id="runs">
+ <div id="list"></div>
+ <div class="row"><button id="up">Scroll up</button><button id="down">Scroll down</button></div>
+ <div class="row"><button id="unitBtn">Switch units</button><button id="zero">Reset trip</button><button id="erase">Erase all data</button></div>
+</section>
+<nav class="row" id="nav"><button data-v="drive" class="hot">Drive</button><button data-v="times">Times</button><button data-v="runs">History</button></nav>
+</div>
+<script>
+(()=>{
+const $=id=>document.getElementById(id);
+const MPH=.44704,MILE=1609.344,G=9.80665,MAXACC=20,MAXGAP=2.5;
+const METRICS=[['t060','0–60 mph','s'],['t0100','0–100 km/h','s'],['t60130','60–130 mph','s'],['teighth','1/8 mile','s'],['tquarter','1/4 mile','s'],['gpeak','Peak ≈G','g'],['trap8','1/8 trap','v'],['trap','1/4 trap','v']];
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
+const store=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){say('Could not save on this device.')}};
+let history=load('srt8Runs',[]),best=load('srt8Best',{}),unit=load('srt8Unit','mph');
+let watch=null,prev=null,lastRx=0,odo=0,armed=false,still=null,run=null,shown={},hz=[],lock=null;
+const isV=k=>k.startsWith('trap');
+function improve(r){if(r.derived)return;for(const [k,,type] of METRICS){const v=r[k]??(k==='gpeak'?r.peakG:null);if(v>0&&(best[k]==null||(type==='s'?v<best[k]:v>best[k])))best[k]=v}}
+history.forEach(improve);
+const say=t=>$('msg').textContent=t;
+const spd=ms=>Math.round(unit==='mph'?ms/MPH:ms*3.6);
+const fmt=(k,v)=>v==null?'--':isV(k)?spd(v/3.6)+' '+(unit==='mph'?'mph':'km/h'):v.toFixed(2)+(k==='gpeak'?' g':' s');
+function render(){
+ const r=run||shown;
+ $('cards').innerHTML=METRICS.map(([k,n])=>`<div class="m">${n}<strong>${fmt(k,r[k])}</strong><small>best ${fmt(k,best[k])}</small></div>`).join('');
+ $('list').innerHTML=history.length?history.map(h=>`<div><b>${new Date(h.date).toLocaleString()}</b>${h.derived?' (position-only, not ranked)':''}<br>${METRICS.filter(([k])=>h[k]!=null).map(([k,n])=>n+' '+fmt(k,h[k])).join(', ')}</div>`).join(''):'<div>No saved runs yet. Arm a run to record one.</div>';
+ $('unit').textContent=unit==='mph'?'MPH':'KM/H';
+ $('dist').textContent=unit==='mph'?(odo/MILE).toFixed(2)+' mi':(odo/1000).toFixed(2)+' km';
+}
+function buttons(){
+ $('arm').disabled=watch===null||!!run||armed;$('stop').disabled=!run&&!armed;
+ $('app').classList.toggle('running',!!run);
+ if(run)$('stop').focus();
+}
+function end(why){
+ armed=false;still=null;
+ if(run){
+  const r=run;run=null;r.hz=rate();
+  if(METRICS.some(([k])=>k!=='gpeak'&&r[k]!=null)){shown=r;history.unshift(r);history=history.slice(0,30);improve(r);store('srt8Runs',history);store('srt8Best',best);why+=' Run saved.'}
+  else why+=' No timed marks, not saved.';
+ }
+ say(why);buttons();render();
+}
+const rate=()=>hz.length?+(hz.length/hz.reduce((a,b)=>a+b,0)).toFixed(1):null;
+function meters(a,b){const R=6371000,q=Math.PI/180,x=Math.sin((b.lat-a.lat)*q/2)**2+Math.cos(a.lat*q)*Math.cos(b.lat*q)*Math.sin((b.lon-a.lon)*q/2)**2;return 2*R*Math.asin(Math.sqrt(x))}
+function startRun(t0,rolling){armed=false;run={date:Date.now(),t0,d:0,vmax:0,gpeak:0,rolling,at60:null,derived:false};view('drive');say(rolling?'Rolling run: timing 60–130.':'Launch detected.');buttons()}
+// advance the active run across one GPS interval, interpolating each mark
+function advance(a,b){
+ const dt=b.t-a.t,acc=(b.v-a.v)/dt,d0=run.d,d1=d0+(a.v+b.v)/2*dt;
+ const cross=v=>a.v<v&&b.v>=v?a.t+(v-a.v)/(b.v-a.v)*dt:null;
+ if(!run.rolling){
+  for(const [k,v] of [['t060',60*MPH],['t0100',100/3.6]]){const t=cross(v);if(t!=null&&run[k]==null)run[k]=t-run.t0}
+  for(const [k,trap,m] of [['teighth','trap8',MILE/8],['tquarter','trap',MILE/4]]){
+   if(run[k]==null&&d0<m&&d1>=m){
+    const s=m-d0,tau=Math.abs(acc)<.01?s/a.v:(Math.sqrt(Math.max(0,a.v*a.v+2*acc*s))-a.v)/acc;
+    run[k]=a.t+tau-run.t0;run[trap]=(a.v+acc*tau)*3.6;
+   }
+  }
+ }
+ const s=cross(60*MPH),f=cross(130*MPH);
+ if(s!=null)run.at60=s;
+ if(b.v<60*MPH)run.at60=null;
+ if(f!=null&&run.at60!=null&&run.t60130==null)run.t60130=f-run.at60;
+ run.d=d1;run.vmax=Math.max(run.vmax,b.v);
+}
+function onFix(p){
+ const c=p.coords,t=p.timestamp/1000;
+ if(prev&&t<=prev.t)return;
+ lastRx=Date.now();
+ const good=c.accuracy<=MAXACC,dt=prev?t-prev.t:null;
+ let v=Number.isFinite(c.speed)&&c.speed>=0?c.speed:null,derived=false;
+ if(v==null&&good&&prev&&dt<=MAXGAP){const m=meters(prev,{lat:c.latitude,lon:c.longitude});v=m<3?0:m/dt;derived=true}
+ $('acc').textContent='± '+Math.round(c.accuracy)+' m';
+ if(!good||v==null||v>100){
+  $('gps').textContent=good?'GPS: no speed yet':'GPS weak';$('speed').textContent='--';$('alt').textContent='--';$('g').textContent='--';
+  if(good)prev={t,v:null,lat:c.latitude,lon:c.longitude};
+  if(run&&prev&&t-prev.t>MAXGAP)end('Signal too weak.');
+  return;
+ }
+ const cur={t,v,lat:c.latitude,lon:c.longitude},joined=prev&&prev.v!=null&&dt<=MAXGAP;
+ if(run&&!joined)end('GPS gap, run stopped.');
+ let acc=null;
+ if(joined){
+  acc=(v-prev.v)/dt;hz.push(dt);if(hz.length>10)hz.shift();
+  if(Math.abs(acc)>1.5*G){acc=null;if(run)end('GPS speed glitch.')}
+  else if(v>1&&prev.v>1)odo+=(v+prev.v)/2*dt;
+ }
+ $('gps').textContent='GPS live '+(rate()??'--')+' Hz';
+ $('speed').textContent=spd(v);$('alt').textContent=unit==='mph'?Math.round(v*3.6)+' km/h':Math.round(v/MPH)+' mph';
+ $('unit').textContent=unit==='mph'?'MPH':'KM/H';
+ $('g').textContent=acc==null?'--':(acc/G).toFixed(2);
+ if(armed){
+  if(v<.7){still=cur;say('Ready. Launch when the track is clear.')}
+  else if(still&&joined&&v>1&&acc>1.2){
+   // back-project the current acceleration to zero speed
+   const t0=Math.max(still.t,Math.min(prev.t>still.t?prev.t:t,t-v/acc));
+   startRun(t0,false);const from={t:t0,v:0};advance(from,cur);
+  } else if(!still&&joined&&prev.v<60*MPH&&v>=60*MPH){startRun(prev.t,true);advance(prev,cur)}
+  else if(still&&v>5){still=null;say('Launch missed. Stop fully to re-arm, or roll past 60.')}
+ } else if(run&&joined){
+  advance(prev,cur);
+ }
+ if(run){
+  run.derived=run.derived||derived;
+  if(acc!=null)run.gpeak=Math.max(run.gpeak,acc/G);
+  const el=t-run.t0;$('clock').textContent=el.toFixed(1)+' s';
+  if(v<1||v<run.vmax-4.5||el>90){prev=cur;end('Run complete.')}
+ }
+ prev=cur;buttons();render();
+}
+async function awake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}}
+function stopGps(msg){navigator.geolocation.clearWatch(watch);watch=null;prev=null;hz=[];lock?.release().catch(()=>{});$('gpsBtn').textContent='Start GPS';$('gps').textContent='GPS off';$('speed').textContent='--';$('alt').textContent='--';$('g').textContent='--';end(msg)}
+$('gpsBtn').onclick=()=>{
+ if(watch!==null)return stopGps('GPS stopped.');
+ if(!window.isSecureContext||!navigator.geolocation)return say('GPS needs HTTPS and a browser with location support.');
+ $('gpsBtn').textContent='Stop GPS';$('gps').textContent='GPS searching';say('Waiting for a GPS fix.');awake();
+ watch=navigator.geolocation.watchPosition(onFix,e=>{
+  if(e.code===1)return stopGps('Location denied. Allow it in your browser or Meta AI app settings, then start again.');
+  $('gps').textContent='GPS lost';say(e.code===3?'No fix yet. Move to open sky.':'Position unavailable.');
+ },{enableHighAccuracy:true,maximumAge:0,timeout:15000});
+ buttons();
+};
+setInterval(()=>{if(watch!==null&&lastRx&&Date.now()-lastRx>4000){$('gps').textContent='GPS stale';$('speed').textContent='--';$('alt').textContent='--';$('g').textContent='--';if(run)end('Signal lost.')}},1000);
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(run||armed)end('App went to background.')}else if(watch!==null)awake()});
+$('arm').onclick=()=>{armed=true;still=null;shown={};$('clock').textContent='--';say('Armed. Stop fully for a launch, or roll past 60 mph for 60–130.');buttons();render()};
+$('stop').onclick=()=>end('Stopped.');
+function view(id){document.querySelectorAll('.view').forEach(e=>e.classList.toggle('on',e.id===id));document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('hot',b.dataset.v===id))}
+document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>view(b.dataset.v));
+$('unitBtn').onclick=()=>{unit=unit==='mph'?'kmh':'mph';store('srt8Unit',unit);render()};
+$('zero').onclick=()=>{odo=0;render()};
+$('up').onclick=()=>$('list').scrollTop-=150;$('down').onclick=()=>$('list').scrollTop+=150;
+let sure=0;
+$('erase').onclick=()=>{
+ if(Date.now()-sure>4000){sure=Date.now();$('erase').textContent='Press again';setTimeout(()=>$('erase').textContent='Erase all data',4000);return}
+ sure=0;history=[];best={};shown={};store('srt8Runs',[]);store('srt8Best',{});$('erase').textContent='Erased';render();
+};
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'){view('drive');return}
+ const dir={ArrowRight:1,ArrowDown:1,ArrowLeft:-1,ArrowUp:-1}[e.key];if(!dir)return;
+ e.preventDefault();
+ const f=[...document.querySelectorAll('button')].filter(b=>!b.disabled&&b.offsetParent);
+ let i=f.indexOf(document.activeElement);
+ f[i<0?0:(i+dir+f.length)%f.length]?.focus();
+});
+render();$('gpsBtn').focus();
+})();
+</script></body></html>
